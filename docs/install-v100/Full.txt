@@ -1,0 +1,6 @@
+SilkPoint v1.0.0 · 完整版 Full
+适用于 Windows 64 位 Steam 版《空洞骑士：丝之歌》，包含 BepInExPack Silksong 1.0.3 的 Windows 加载环境。
+已安装 BepInEx 5 请下载 Mod 版。已有其他加载器或 winhttp.dll 时请勿直接覆盖。
+
+退出游戏，备份存档。打开 Steam 游戏库，右键游戏，选择「管理」→「浏览本地文件」。
+将 BepInEx 文件夹、winhttp.dll、doorstop_config.ini、.doorstop_version 和 steam_appid.txt 一起解压到 Hollow Knight Silksong.exe 同级目录。

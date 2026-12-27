@@ -1,0 +1,9 @@
+安装后确认 BepInEx\plugins\SilkPoint\SilkPoint.dll 存在。不要将压缩包直接放进 plugins。
+无需安装骑士纹章。若需要稳定之体，请另装支持该工具的骑士纹章并装备它。
+
+主键盘 1 熔炉丝弹、2 建筑师丝弹、3 原始丝弹、4 念珠炮。再按当前键收枪。
+挑战键切换织针与上次使用的枪。方向键瞄准，普攻开火。激光枪长按蓄力、松手发射，念珠炮松手补弹。
+详见 BepInEx\plugins\SilkPoint\枪械手册.md。
+
+启动后在 BepInEx\LogOutput.log 中搜索 SilkPoint 1.0.0 ready。
+卸载时退出游戏，移走 BepInEx\plugins\SilkPoint 即可。不要删除共用前置。

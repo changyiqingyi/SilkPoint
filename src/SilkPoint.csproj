@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <Version>1.0.0</Version>
+    <LangVersion>latest</LangVersion>
+    <GameDir Condition="'$(GameDir)'==''">$(SILKSONG_DIR)</GameDir>
+    <Managed>$(GameDir)\Hollow Knight Silksong_Data\Managed</Managed>
+    <AssemblyName>SilkPoint</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+
+    <EmbeddedResource Include="Anchors.txt" LogicalName="Anchors.txt"/>
+    <Reference Include="BepInEx" HintPath="$(GameDir)\BepInEx\core\BepInEx.dll" Private="false"/>
+    <Reference Include="Assembly-CSharp" HintPath="$(Managed)\Assembly-CSharp.dll" Private="false"/>
+    <Reference Include="UnityEngine" HintPath="$(Managed)\UnityEngine.dll" Private="false"/>
+    <Reference Include="UnityEngine.UI" HintPath="$(Managed)\UnityEngine.UI.dll" Private="false"/>
+    <Reference Include="UnityEngine.UIModule" HintPath="$(Managed)\UnityEngine.UIModule.dll" Private="false"/>
+    <Reference Include="UnityEngine.ParticleSystemModule" HintPath="$(Managed)\UnityEngine.ParticleSystemModule.dll" Private="false"/>
+    <Reference Include="UnityEngine.AnimationModule" HintPath="$(Managed)\UnityEngine.AnimationModule.dll" Private="false"/>
+    <Reference Include="UnityEngine.CoreModule" HintPath="$(Managed)\UnityEngine.CoreModule.dll" Private="false"/>
+    <Reference Include="PlayMaker" HintPath="$(Managed)\PlayMaker.dll" Private="false"/>
+    <Reference Include="TeamCherry.TK2D" HintPath="$(Managed)\TeamCherry.TK2D.dll" Private="false"/>
+    <Reference Include="0Harmony" HintPath="$(GameDir)\BepInEx\core\0Harmony.dll" Private="false"/>
+    <Reference Include="UnityEngine.Physics2DModule" HintPath="$(Managed)\UnityEngine.Physics2DModule.dll" Private="false"/>
+    <Reference Include="UnityEngine.InputLegacyModule" HintPath="$(Managed)\UnityEngine.InputLegacyModule.dll" Private="false"/>
+    <Reference Include="UnityEngine.AudioModule" HintPath="$(Managed)\UnityEngine.AudioModule.dll" Private="false"/>
+  </ItemGroup>
+  <Target Name="CheckGame" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(Managed)\Assembly-CSharp.dll')" Text="Set GameDir or SILKSONG_DIR to your Silksong game directory." />
+    <Error Condition="!Exists('$(GameDir)\BepInEx\core\0Harmony.dll') Or !Exists('$(GameDir)\BepInEx\core\BepInEx.dll')" Text="BepInEx 5 is required in GameDir." />
+  </Target>
+</Project>
