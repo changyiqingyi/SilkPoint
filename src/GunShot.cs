@@ -38,7 +38,7 @@ internal sealed partial class GunShot : MonoBehaviour
         if(Number!=0 && Downward && hit.Hit.Source==Damager.gameObject)Plugin.ObjectHit(this,hit);
     }
     void OnEnable(){drop?.Restore();DropLock();Detach();Downward=VerticalDown=Overloaded=Support=false;Number=0;Owner=null;Volley=null;Damager=null;Fire=null;}
-    public void Arm(int number,int weapon,string label,HeroController owner,int group,bool down,bool vertical,int power,bool overloaded,bool support,float aimY){
+    public void Arm(int number,int weapon,string label,HeroController owner,int group,bool down,bool vertical,int power,bool overloaded,bool support,float aimY,bool hunt=false,int[] assigned=null,int pellet=0){
         Detach();
         drop?.Restore();
 
@@ -55,7 +55,7 @@ internal sealed partial class GunShot : MonoBehaviour
         Damager=GetComponentInChildren<DamageEnemies>(true);
         if(Damager && down)Damager.HitResponded+=Responded;
         // Optional assistance must not break straight shots on custom enemies.
-        try{Guide(aimY);}catch(System.Exception e){DropLock();Plugin.TraceLock("forgeLock fallback "+e.Message);}
+        try{Guide(aimY,hunt,assigned,pellet);}catch(System.Exception e){DropLock();Plugin.TraceLock("forgeLock fallback "+e.Message);}
         var imbue=owner.NailImbuement;
         NativeElement=imbue?imbue.GetCurrentElement(false):NailElements.None;
         Pouch=GlobalSettings.Gameplay.PoisonPouchTool.IsEquipped;

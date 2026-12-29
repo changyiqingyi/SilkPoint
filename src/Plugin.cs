@@ -10,7 +10,7 @@ namespace SilkPoint;
 
 [HarmonyPatch]
 [BepInDependency("local.knightcrest",BepInDependency.DependencyFlags.SoftDependency)]
-[BepInPlugin(Id, "SilkPoint", "1.1.0")]
+[BepInPlugin(Id, "SilkPoint", "1.1.8")]
 public sealed partial class Plugin : BaseUnityPlugin
 {
     const string Id="local.silkpoint";
@@ -29,6 +29,7 @@ public sealed partial class Plugin : BaseUnityPlugin
     int weapon=1;
     readonly RosaryMagazine magazine=new();
     BepInEx.Configuration.ConfigEntry<int> remembered;
+    BepInEx.Configuration.ConfigEntry<bool> rebalancedDamage;
     readonly Kick kick=new Kick();
     const string CrestId="local.knightcrest";
     Func<bool> steadyEquipped;
@@ -54,7 +55,7 @@ public sealed partial class Plugin : BaseUnityPlugin
             return false;
         }
     }
-    internal static bool Braced(HeroController h)=>GunMode && live.weapon==3 && live.owner==h && live.gun?.Charging==true;
+    internal static bool Braced(HeroController h)=>GunMode && live.weapon==3 && live.owner==h && live.gun?.WeaverBraced==true;
     [HarmonyPostfix,HarmonyPatch(typeof(HeroController),"UpdateMoveInput")]
     static void StopWalking(HeroController __instance){
         if(Braced(__instance))__instance.move_input=0;
@@ -75,6 +76,9 @@ public sealed partial class Plugin : BaseUnityPlugin
     }
     void Awake(){
         overdriveEnabled=Config.Bind("Overdrive","Enabled",true,"Silk Overdrive / 丝线过载. A successful Bind arms three supporting guns for six seconds.");
+        rebalancedDamage=Config.Bind("Balance","RebalancedDamage",true,
+            "Reduce Weaver kit scaling and support direct damage. 关闭后恢复 1.1.7 伤害。");
+        BindSupportScale();
         remembered=Config.Bind("Input","LastWeapon",1,"1 Forge, 2 Architect, 3 Weaver, 4 Rosary");
         weapon=WeaponKeys.Choose(WeaponKeys.Toggle,false,remembered.Value);
         BindSteady();
@@ -82,9 +86,9 @@ public sealed partial class Plugin : BaseUnityPlugin
         try {
             patches.PatchAll(typeof(Plugin));
             patches.PatchAll(typeof(BraceActions));
-            if(patches.GetPatchedMethods().Count()!=17+BraceActions.Names.Length)throw new InvalidOperationException("Incomplete attack hooks");
+            if(patches.GetPatchedMethods().Count()!=20+BraceActions.Names.Length)throw new InvalidOperationException("Incomplete attack hooks");
             live=this;
-            Logger.LogInfo("SilkPoint 1.1.0 ready | 丝线过载 enabled="+overdriveEnabled.Value+" | Taunt Toggle / 1 Forge / 2 Architect / 3 Weaver / 4 Rosary | "+Application.version);
+            Logger.LogInfo("SilkPoint 1.1.8 ready | 丝线过载 enabled="+overdriveEnabled.Value+" rebalanced="+rebalancedDamage.Value+" supportScale="+supportScale.Value.ToString("F2")+" | Taunt Toggle / 1 Forge / 2 Architect / 3 Weaver / 4 Rosary | "+Application.version);
         }catch(Exception e){patches.UnpatchSelf();Logger.LogError(e);enabled=false;}
     }
     void OnDisable(){EndOverdrive("disable");ResetGun();}
@@ -103,6 +107,7 @@ public sealed partial class Plugin : BaseUnityPlugin
         owner=null;
     }
     void ResetGun(){
+        DropBell("needle");
         ResetArsenal();
         selected=held=wasAttacking=false; ReleaseVisual();
         ReleaseSupports();
@@ -148,6 +153,26 @@ public sealed partial class Plugin : BaseUnityPlugin
     static bool SprintPress(ListenForAttack __instance)=>AllowListener(__instance);
     [HarmonyPrefix,HarmonyPatch(typeof(ListenForAttackV2),"OnUpdate")]
     static bool SprintPressV2(ListenForAttackV2 __instance)=>AllowListener(__instance);
+    // Ground Sprint L/R and Turn Anim read the buffered action directly,
+    // without ListenForAttack or HeroController.DoAttack.
+    [HarmonyPrefix,HarmonyPatch(typeof(GetWasButtonPressedQueued),"DoAction")]
+    static bool SprintQueued(GetWasButtonPressedQueued __instance){
+        if(!GunMode || !(__instance.Button?.Value is GlobalEnums.HeroActionButton button) ||
+            button!=GlobalEnums.HeroActionButton.ATTACK)return true;
+        var h=HeroController.UnsafeInstance;
+        if(!h || !h.sprintFSM || __instance.Fsm!=h.sprintFSM.Fsm)return true;
+        if(h.IsPaused() || !__instance.IsActive.Value)return false;
+        var input=InputHandler.Instance;
+        if(input && input.GetWasButtonPressedQueued(button,true) && Active(h) &&
+            Application.isFocused && Time.timeScale>0 && !h.cState.transitioning){
+            live.held=true;
+            live.Logger.LogDebug($"meleeBlocked queued t={Time.time:F3} sprint={h.sprintFSM.ActiveStateName} weapon={live.weapon}");
+            try{live.TryFire();}catch(Exception e){live.Fail(e);}
+        }
+        __instance.StoreWasPressed.Value=false;
+        __instance.Fsm.Event(__instance.NotPressedEvent);
+        return false;
+    }
     static bool AllowListener(HutongGames.PlayMaker.FsmStateAction action){
         if(!GunMode)return true;
         var h=HeroController.UnsafeInstance;
@@ -211,7 +236,7 @@ public sealed partial class Plugin : BaseUnityPlugin
         __instance.damageDealt=GunBalance.Base(s.Weapon,level);
         // DamageStack sums (multiplier - 1) terms. Cancel just the cannon's
         // automatic kit term, since that weapon's table already contains it.
-        __instance.DamageMultiplier=__state.Mult+GunBalance.Adjustment(s.Weapon,bonus,fire);
+        __instance.DamageMultiplier=__state.Mult+GunBalance.Adjustment(s.Weapon,bonus,fire,live.rebalancedDamage.Value);
         if(s.Fire){
             __instance.NailElement=s.Element;
             __instance.NailImbuement=s.Fire;
@@ -292,7 +317,7 @@ public sealed partial class Plugin : BaseUnityPlugin
             __0.SpecialType &= ~SpecialTypes.RapidBullet;
             __0.DamageDealt=GunBalance.Pellet(__0.DamageDealt);
         }
-        if(s.Support)__0.DamageDealt=OverdriveCycle.Damage(__0.DamageDealt);
+        if(s.Support)__0.DamageDealt=OverdriveCycle.Damage(__0.DamageDealt,live.rebalancedDamage.Value);
         if(__0.IsFirstHit && __0.PoisonDamageTicks<=0 && GlobalSettings.Gameplay.PoisonPouchTool.Status.IsEquipped)
             __0.PoisonDamageTicks=Math.Max(1,s.Damager.PoisonDamageTicks);
     }
@@ -344,10 +369,7 @@ public sealed partial class Plugin : BaseUnityPlugin
         bool boosted=Overloaded(owner);
         if(weapon==4 && magazine.Count==0 && !boosted)return;
         if(owner.cState.isPaused)return;
-        if(weapon==3 && boosted){
-            // Fire a base beam directly. No wind-up, release latch or movement lock.
-            if(gun.Charging)gun.CancelCharge();
-        }else if((!held && !gun.Charging) || !gun.StartOrReady())return;
+        if((!held && !gun.Charging) || !gun.StartOrReady(boosted && weapon==3))return;
         var aim=gun.Aim();
         int group=shots+1;
         int count=weapon==2?FireCycle.Pellets:1;
@@ -359,8 +381,9 @@ public sealed partial class Plugin : BaseUnityPlugin
             float spread=weapon==4?UnityEngine.Random.Range(-2f,2f):weapon==2?FireCycle.Spread(round,aim.x,aim.y,side):0;
             var result=gun.Shoot(owner,aim,spread,out var shot,round==0);
             if(round==0){
-                kick.Fire(owner,aim,group,IsSteady(),weapon==2);
-                if(weapon!=4)cycle.Fired(Time.time,weapon);
+                if(gun.RapidWeaver)kick.Stop();
+                else kick.Fire(owner,aim,group,IsSteady(),weapon==2);
+                if(weapon!=4)cycle.Fired(Time.time,weapon,boosted);
                 else if(!boosted){
                     magazine.Spend();
                     if(magazine.Count==0)gun.ReleaseTrigger();
@@ -375,7 +398,7 @@ public sealed partial class Plugin : BaseUnityPlugin
             var mark=shot.GetComponent<GunShot>()??shot.gameObject.AddComponent<GunShot>();
             mark.Arm(shots,weapon,gun.Label,owner,group,down,aim.x==0,gun.Power,boosted,false,aim.y);
             mark.Volley=volley;
-            int panel=GunBalance.Panel(weapon,kit,kit*GlobalSettings.Gameplay.ToolKitDamageIncrease)*mark.Power;
+            int panel=GunBalance.Panel(weapon,kit,kit*GlobalSettings.Gameplay.ToolKitDamageIncrease,rebalancedDamage.Value)*mark.Power;
             Logger.LogDebug($"shot #{shots} t={Time.time:F3} ground={owner.cState.onGround} {result} weapon={gun.Label} kit={kit} panel={panel} tagged={mark.Damager!=null} nativeElement={mark.NativeElement} pouch={mark.Pouch} fire={mark.Element} trail={mark.Trail} group={group} round={round+1} spread={spread} ammo={magazine.Count} overdrive={boosted}");
         }
     }
@@ -414,6 +437,7 @@ public sealed partial class Plugin : BaseUnityPlugin
             int room=SceneManager.GetActiveScene().handle;
             if(key!=0){
                 if(key!=WeaponKeys.Toggle && (!Free(h) || h.cState.attacking || Time.timeScale<=0))return;
+                if(mode!=3)DropBell("switch");
                 weapon=mode;
                 selected=true;
             }
@@ -466,12 +490,13 @@ public sealed partial class Plugin : BaseUnityPlugin
                 architectTrigger=trigger;
                 if(weapon==2)Logger.LogDebug($"architectTrigger t={Time.time:F3} pressed={(trigger&1)!=0} held={held} due={cycle.Due(Time.time)}");
             }
-            if(weapon==3 && gun.Charging)owner.ResetInputQueues();
+            if(gun.WeaverBraced)owner.ResetInputQueues();
             if(!held)gun.ReleaseTrigger();
-            if((gun.Charging || gun.Spraying) && (!Free(owner) || !owner.CanAttack() || !Application.isFocused || Time.timeScale<=0 || owner.cState.isPaused)){
+            if((gun.Charging || gun.Spraying || gun.WeaverBraced) && (!Free(owner) || !owner.CanAttack() || !Application.isFocused || Time.timeScale<=0 || owner.cState.isPaused)){
                 gun.CancelCharge();
             }
             if(held || gun.Charging)TryFire();
+            if(!Overloaded(owner) && gun.RapidWeaver)gun.EndRapid();
             var state=owner.cState;
             string sprint=owner.sprintFSM?owner.sprintFSM.ActiveStateName:"";
             if((state.attacking && !wasAttacking) || (sprint!=lastSprint && (sprint.IndexOf("Attack",StringComparison.OrdinalIgnoreCase)>=0 || sprint.IndexOf("Slash",StringComparison.OrdinalIgnoreCase)>=0)))
@@ -519,15 +544,31 @@ internal sealed partial class SilkGun : IDisposable
     bool CannonSide(Vector2 dir)=>cannon?.Native==true && NativeSide(dir);
     readonly WeaverBeam beam;
     readonly WeaverPose pose;
+    // Hold the native aiming frame and restart only the weapon track.
+    public bool RapidWeaver{get;private set;}
+    public bool WeaverBraced=>beam?.Braced==true;
+    public void EndRapid(){
+        beam?.Cancel();
+        RapidWeaver=false;
+        firedAt=-10f;
+        beam?.HideGlow();
+        pose?.Hide();
+    }
     bool Horizontal(Vector2 dir)=>pose!=null && NativeSide(dir);
     public bool Charging=>beam?.Charging==true || cannon?.Cycle.Charging==true;
-    public bool StartOrReady(){
+    public bool StartOrReady(bool rapid){
         if(cannon!=null)return cannon.Ready();
         if(beam==null)return true;
-        if(!Charging)beam.Begin();
-        return beam.Ready;
+        if(beam.Braced && beam.RapidHeld!=rapid)beam.Cancel();
+        RapidWeaver=rapid;
+        if(!beam.Braced)beam.Begin(rapid);
+        return rapid || beam.Ready;
     }
-    public void CancelCharge(){beam?.Cancel();cannon?.Cancel();}
+    public void CancelCharge(){
+        if(RapidWeaver)EndRapid();
+        else beam?.Cancel();
+        cannon?.Cancel();
+    }
     public bool IsBeam(GameObject source)=>beam!=null && beam.Owns(source);
     public bool Valid=>visual && (beam!=null?beam.Valid:prefab!=null) && actor && renderer && renderer.sprite;
     public string Description=>$"icon={renderer.sprite.name} barrel={(muzzle-socket).magnitude*scale:F3} frame={frameName} anchors={Anchors.Count} audio={sound.clip?.name} {beam?.Details} {pose?.Details} {cannon?.Details}";
@@ -709,6 +750,8 @@ internal sealed partial class SilkGun : IDisposable
             return;
         }
         bool pressing=InputHandler.Instance.inputActions.Attack.IsPressed;
+        bool trackRapid=RapidWeaver && pressing && age>=.15f && WeaverMotion.ShowRapid(true,age);
+        var shotAim=trackRapid?Aim():lastShot;
         if(cannon!=null){
             renderer.enabled=false;
             if(!Charging && !Spraying && age>=.14f){cannon.Hide();return;}
@@ -717,32 +760,38 @@ internal sealed partial class SilkGun : IDisposable
             cannon.Hide();
         }else if(beam!=null){
             bool horizontal=Horizontal(lastShot);
-            bool firing=!Charging && age>=0 && (horizontal?age<pose.Duration:age<.15f);
-            if(!Charging && !firing){renderer.enabled=false;pose?.Hide();return;}
-            Vector2 aim=Charging?Aim():lastShot;
+            bool firing=!Charging && age>=0 && (RapidWeaver?WeaverMotion.ShowRapid(pressing,age):horizontal?age<pose.Duration:age<.15f);
+            if(!Charging && !firing){renderer.enabled=false;beam.HideGlow();pose?.Hide();return;}
+            Vector2 aim=Charging?Aim():shotAim;
             if(Horizontal(aim)){
                 renderer.enabled=false;
-                pose.Draw(aim.x,Charging,Charging?beam.Elapsed:age);
+                pose.Draw(aim.x,Charging,Charging?beam.Elapsed:age,RapidWeaver);
                 var nativeTip=pose.Tip(aim.x);
                 if(Charging)beam.AimAt(nativeTip,aim,main.sortingLayerID,main.sortingOrder+3);
-                else if(age<.095f)beam.Align(nativeTip,aim,null);
+                else{
+                    if(RapidWeaver)beam.RapidAt(nativeTip,aim,main.sortingLayerID,main.sortingOrder+3,age,pressing);
+                    if(age<.095f)beam.Align(nativeTip,aim,null);
+                }
                 return;
             }
             pose?.Hide();
         }else if(!GripFit.VisibleDuringShot(age,pressing) && !(architect && firedAt>=0 && pressing)){renderer.enabled=false;return;}
         renderer.enabled=true;
         float face=OnWall?-WallSide:hero.cState.facingRight?1:-1;
-        var dir=Charging?Aim():(cannon!=null || beam!=null || age<(architect?.145f:.095f) || !pressing?lastShot:Aim());
+        var dir=Charging?Aim():(cannon!=null || beam!=null || age<(architect?.145f:.095f) || !pressing?shotAim:Aim());
         if(OnWall && dir.x*WallSide>0)dir.x=-dir.x;
         if(beam==null && cannon==null && !OnWall && age>=.095f && !pressing && dir.x*face<0)dir.x=-dir.x;
         float pulse=GripFit.ShotPulse(age);
         if(cannon!=null){
             PositionGun(dir,Charging?.09f*cannon.Progress:.065f*pulse);
         }else if(beam!=null){
-            float pull=Charging?(.135f*Mathf.SmoothStep(0,1,beam.Progress)+.072f*WeaverMotion.Brace(beam.Elapsed)):.16f*pulse;
+            float pull=RapidWeaver?.085f*pulse:Charging?(.135f*Mathf.SmoothStep(0,1,beam.Progress)+.072f*WeaverMotion.Brace(beam.Elapsed)):.16f*pulse;
             var tip=PositionGun(dir,pull);
             if(Charging)beam.AimAt(tip,dir,main.sortingLayerID,main.sortingOrder+3);
-            else if(age<.095f)beam.Align(tip,dir,visual.transform);
+            else{
+                if(RapidWeaver)beam.RapidAt(tip,dir,main.sortingLayerID,main.sortingOrder+3,age,pressing);
+                if(age<.095f)beam.Align(tip,dir,visual.transform);
+            }
         }else PositionGun(dir,.095f*pulse,8f*pulse*(Mathf.Abs(dir.x)<.1f?.35f:1f));
         // Never swap layers partway through a running start.
         if(renderer.sortingLayerID!=main.sortingLayerID)renderer.sortingLayerID=main.sortingLayerID;
@@ -829,7 +878,7 @@ internal sealed partial class SilkGun : IDisposable
             var info=beam.Fire(origin,pos,dir,out shot);
             firedAt=Time.time;
             if(sound.clip)sound.PlayOneShot(sound.clip,.65f);
-            return $"frame={frameName} tucked={tucked} attached={attached} exitGuard={guardedExit} side={shotSide} aim={dir} nativePose={Horizontal(dir)} {info}";
+            return $"frame={frameName} tucked={tucked} attached={attached} exitGuard={guardedExit} side={shotSide} aim={dir} nativePose={Horizontal(dir)} rapidHold={RapidWeaver} {info}";
         }
         pos.z=origin.z;
         Vector3 tip=pos;

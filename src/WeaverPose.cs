@@ -57,17 +57,23 @@ internal sealed class WeaverPose : IDisposable
             sprite.SetSprite(f.spriteCollection,f.spriteId);
     }
     float Mirror(float x)=>x*hero.lossyScale.x>0?-1f:1f;
-    float heldBrace;
+    float heldBrace,peakLean;
     public Vector3 Tip(float x){
-        var point=new Vector3(muzzle.x,muzzle.y,-.003f);
+        var point=new Vector3(muzzle.x+weapon.transform.localPosition.x,muzzle.y,-.003f);
         if(Visible && root.transform.localScale.x==Mirror(x))return root.transform.TransformPoint(point);
         point.x*=Mirror(x);
         return hero.TransformPoint(point);
     }
-    public void Draw(float x,bool charging,float time){
+    public void Draw(float x,bool charging,float time,bool rapid){
         // Pivot the paired sprites about the feet. Never move the controller or its collider.
-        if(charging)heldBrace=WeaverMotion.Brace(time);
-        float brace=charging?heldBrace:heldBrace*(1-Mathf.SmoothStep(0,1,time/.085f));
+        if(rapid)heldBrace=WeaverMotion.RapidBrace(time);
+        else if(charging)heldBrace=WeaverMotion.Brace(time);
+        float brace=rapid || charging?heldBrace:heldBrace*(1-Mathf.SmoothStep(0,1,time/.085f));
+        if(rapid && time<.03f && peakLean>1f){
+            Plugin.TraceLock($"weaverPose t={Time.time:F3} swing={peakLean:F2}");
+            peakLean=0;
+        }
+        if(rapid)peakLean=Mathf.Max(peakLean,1.85f*brace);
         float side=Mirror(x);
         var lean=Quaternion.Euler(0,0,-side*1.85f*brace);
         var foot=new Vector3(0,-1.48f,0);
@@ -75,8 +81,18 @@ internal sealed class WeaverPose : IDisposable
         root.transform.localRotation=lean;
         root.transform.localScale=new Vector3(side,1,1);
         if(!root.activeSelf)root.SetActive(true);
-        Sample(body,charging?windBody:fireBody,time,charging);
-        Sample(weapon,charging?windGun:fireGun,time,charging);
+        weapon.transform.localPosition=rapid?Vector3.right*(.085f*GripFit.ShotPulse(time)):Vector3.zero;
+        if(rapid){
+            // The last wind-up frame holds the grip steady. Each new shot
+            // resets time to zero without cycling the body through recovery.
+            Sample(body,windBody,WeaverTiming.Windup,true);
+            if(WeaverMotion.Flash(time,fireGun.frames.Length,fireGun.fps))
+                Sample(weapon,fireGun,time,false);
+            else Sample(weapon,windGun,WeaverTiming.Windup,true);
+        }else{
+            Sample(body,charging?windBody:fireBody,time,charging);
+            Sample(weapon,charging?windGun:fireGun,time,charging);
+        }
         bodyMesh.sortingLayerID=weaponMesh.sortingLayerID=main.sortingLayerID;
         bodyMesh.sortingOrder=main.sortingOrder;
         weaponMesh.sortingOrder=main.sortingOrder+1;
@@ -87,7 +103,7 @@ internal sealed class WeaverPose : IDisposable
         if(!Visible)return;
         if(main)main.forceRenderingOff=false;
         if(root)root.SetActive(false);
-        heldBrace=0;
+        heldBrace=peakLean=0;
         Visible=false;
     }
     public void Dispose(){

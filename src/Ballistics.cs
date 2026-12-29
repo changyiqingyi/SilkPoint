@@ -51,7 +51,9 @@ internal sealed class FireCycle
 {
     float ready;
     public bool Due(float now)=>now>=ready;
-    public void Fired(float now,int weapon)=>ready=now+(weapon==2?.75f:weapon==3?.40f:.30f);
+    public const float RapidInterval=.45f;
+    public void Fired(float now,int weapon,bool boosted=false)=>
+        ready=now+(weapon==2?.75f:weapon==3?(boosted?RapidInterval:.40f):.30f);
     public const int Pellets=5;
     public static float Spread(int pellet,float x,float y,int wall){
         // Centre first. Bias a vertical fan away from a wall to keep the outer shots clear.
@@ -160,6 +162,26 @@ internal sealed class WeaverCharge
 // Time in seconds. The two native tracks end with three paired extended anticipation frames.
 internal static class WeaverMotion
 {
+    public static bool Flash(float age,int frames,float fps)=>age>=0 && age*fps<frames;
+    public static bool ShowRapid(bool pressed,float age)=>age>=0 && age<(pressed?FireCycle.RapidInterval+.08f:.15f);
+    // Play the native release on the very first instant shot. During the
+    // interval between shots, advance the wind-up independently of charge.
+    public static (float frame,float alpha) SupportArc(float age,float remaining){
+        if(age>=0 && age<.12f)return RapidArc(age,false);
+        if(remaining<=0 || remaining>WeaverTiming.Windup)return (0,0);
+        float rise=1f-remaining/WeaverTiming.Windup;
+        return (.5f*rise,Math.Min(1,3f*rise));
+    }
+    public static (float frame,float alpha) RapidArc(float age,bool held){
+        if(!ShowRapid(held,age))return (0,0);
+        if(age<.12f){
+            float decay=age/.12f;
+            return (.50f+.40f*decay,1f-decay);
+        }
+        if(!held || age<=.15f)return (0,0);
+        float rise=Math.Min(1,(age-.15f)/(FireCycle.RapidInterval-.15f));
+        return (.50f*rise,Math.Min(1,rise*3f));
+    }
     const float Step=WeaverTiming.Windup;
     const float Full=WeaverCharge.Max*Step;
     public static float Breath(float seconds){
@@ -171,6 +193,13 @@ internal static class WeaverMotion
         return count-1-(int)(.5f+2*Breath(seconds));
     }
     // A short squeeze at each new level, then a slower hold at full power.
+    // One eased kick and return per base shot. Settle before the muzzle
+    // ring peaks so resetting the shot clock cannot snap the pose.
+    public static float RapidBrace(float age){
+        if(age<=0 || age>=.32f)return 0;
+        float t=age<.065f?age/.065f:(.32f-age)/.255f;
+        return .78f*t*t*(3f-2f*t);
+    }
     public static float Brace(float seconds){
         if(seconds<Step)return 0;
         float age=seconds-Math.Min(WeaverCharge.Max,(int)(seconds/Step))*Step;

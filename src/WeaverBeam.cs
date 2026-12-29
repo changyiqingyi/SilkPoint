@@ -29,11 +29,20 @@ internal sealed class WeaverBeam : IDisposable
     Sprite previousGlow;
 
     public int Power{get;private set;}=1;
-    public void Release(){clock.Release(Time.time);}
+    public bool RapidHeld{get;private set;}
+    public bool Braced=>Charging || RapidHeld;
+    public void Release(){
+        if(RapidHeld)Unlock();
+        else clock.Release(Time.time);
+    }
     public void HideGlow(){if(glint)glint.SetActive(false);}
     void Unlock(){
+        bool rapid=RapidHeld;
+        RapidHeld=false;
         if(motion && added!=0)motion.constraints &= ~added;
         added=0;
+        if(rapid && motion)
+            Plugin.TraceLock($"weaverUnlock t={Time.time:F3} maxDrift={maxDrift:F3} constraints={motion.constraints} position={motion.position}");
     }
     public float Progress=>Charging?Mathf.Clamp01(clock.Elapsed(Time.time)/Windup):0f;
     readonly DamageEnemies damage;
@@ -133,8 +142,11 @@ internal sealed class WeaverBeam : IDisposable
         blade?.Dispose();
         if(stage){stage.SetActive(false);Object.Destroy(stage);}
     }
-    public void Begin(){
-        clock.Begin(Time.time);
+    public void Begin(bool rapid){
+        // A rapid volley holds the same position as a normal charge, but
+        // never starts the charge clock or increases the level of a shot.
+        RapidHeld=rapid;
+        if(!rapid)clock.Begin(Time.time);
         maxDrift=0;
         glowSamples=glowChanges=0;
         previousGlow=null;
@@ -146,7 +158,7 @@ internal sealed class WeaverBeam : IDisposable
         }
         alignedFrames=0;
         ringShift=0;
-        if(antic)audio.PlayOneShot(antic,.50f);
+        if(!rapid && antic)audio.PlayOneShot(antic,.50f);
     }
     public void Cancel(){
         if(Charging && audio)audio.Stop();
@@ -155,7 +167,7 @@ internal sealed class WeaverBeam : IDisposable
         HideGlow();
     }
     public void Tick(){
-        if(Charging && motion)maxDrift=Mathf.Max(maxDrift,Vector2.Distance(anchorPosition,motion.position));
+        if(Braced && motion)maxDrift=Mathf.Max(maxDrift,Vector2.Distance(anchorPosition,motion.position));
         if(strands && strands.gameObject.activeSelf){
             float t=(Time.time-fired)/.08f;
             strands.transform.position=Vector3.Lerp(strandStart,strandEnd,t);
@@ -187,7 +199,31 @@ internal sealed class WeaverBeam : IDisposable
         float pulse=.5f-.5f*Mathf.Cos(elapsed*12f);
         // The last key is the native fade-out. Sustain the bright middle keys.
         float frameTime=elapsed<Windup?.50f*Progress:.50f+.18f*Mathf.Sin((elapsed-Windup)*8);
-        glint.transform.localScale=Vector3.one*(1f+fill*.48f+.08f*pulse);
+        DrawArc(tip,dir,layer,order,frameTime,1f+fill*.48f+.08f*pulse,.78f+.22f*pulse);
+    }
+    public void RapidAt(Vector3 tip,Vector2 dir,int layer,int order,float age,bool held){
+        if(!glint)return;
+        var arc=WeaverMotion.RapidArc(age,held);
+        if(arc.alpha<=0){HideGlow();return;}
+        DrawArc(tip,dir,layer,order,arc.frame,1f+.12f*arc.alpha,arc.alpha);
+    }
+    bool previewSeen;
+    public void SupportAt(Vector3 tip,Vector2 dir,int layer,int order,float age,float lead,float modelScale){
+        if(!glint)return;
+        var arc=WeaverMotion.SupportArc(age,lead);
+        if(arc.alpha<=0){HideGlow();return;}
+        int before=glowSamples;
+        if(age==0)previewSeen=false;
+        // A little more glow for the larger sprite, without widening the ray.
+        float ringScale=(.90f+.10f*arc.alpha)*Mathf.Lerp(1f,modelScale,.5f);
+        DrawArc(tip,dir,layer,order,arc.frame,ringScale,arc.alpha,true);
+        if(glowSamples>before && (before==0 || (lead>0 && !previewSeen))){
+            if(lead>0)previewSeen=true;
+            Plugin.TraceLock($"supportArc visible t={Time.time:F3} age={age:F3} lead={lead:F3} dir={dir}");
+        }
+    }
+    void DrawArc(Vector3 tip,Vector2 dir,int layer,int order,float frameTime,float scale,float alpha,bool support=false){
+        glint.transform.localScale=Vector3.one*scale;
         glint.transform.SetPositionAndRotation(tip,Rotation(dir));
         if(!glint.activeSelf)glint.SetActive(true);
         if(chargeClip && chargeAnimator){
@@ -197,7 +233,7 @@ internal sealed class WeaverBeam : IDisposable
         if(glow){
             glow.enabled=true;
             var tint=glow.color;
-            tint.a=.78f+.22f*pulse;
+            tint.a=alpha;
             glow.color=tint;
             glow.sortingLayerID=layer;
             glow.sortingOrder=order;
@@ -208,7 +244,7 @@ internal sealed class WeaverBeam : IDisposable
                 glowSamples++;
                 if(frame!=previousGlow){glowChanges++;previousGlow=frame;}
             }
-            if(dir.y>0 && frame){
+            if((support || dir.y>0) && frame){
                 if(frame!=ringFrame){
                     ringFrame=frame;
                     ringPixels=WeaverTiming.ArcOffset(frame.name);
@@ -243,9 +279,16 @@ internal sealed class WeaverBeam : IDisposable
         following=false;
         float elapsed=Charging?clock.Elapsed(Time.time):0;
         Power=Charging?clock.Level(Time.time):1;
-        float drift=Charging && motion?Vector2.Distance(anchorPosition,motion.position):0;
-        if(!Charging){maxDrift=0;glowSamples=glowChanges=alignedFrames=0;ringShift=0;}
-        Cancel();
+        float drift=Braced && motion?Vector2.Distance(anchorPosition,motion.position):0;
+        int priorArc=!Charging?glowSamples:0,priorChanges=!Charging?glowChanges:0;
+        if(!Charging){
+            if(!RapidHeld)maxDrift=0;
+            glowSamples=glowChanges=alignedFrames=0;
+            ringShift=0;previousGlow=null;
+        }
+        // Preserve the original anchor and constraint mask across shots.
+        if(RapidHeld)HideGlow();
+        else Cancel();
         impact.SetActive(false);
         // Clip the segment inside the weapon too, so a muzzle past a thin
         // wall cannot start a new beam on the far side.
@@ -294,6 +337,6 @@ internal sealed class WeaverBeam : IDisposable
                 strands.Play(false);
             }
         }
-        return $"beam=True power={Power} drift={drift:F3} maxDrift={Mathf.Max(maxDrift,drift):F3} glowSamples={glowSamples} glowChanges={glowChanges} blade={blade!=null && Power>1} width={box.size.y*Mathf.Abs(rail.lossyScale.y):F3} artScale={(light?light.localScale.y:0f):F1} follow={following} arcFrames={alignedFrames} arcShift={ringShift:F3} charge={elapsed:F3} length={length:F2} wall={wall} tip={tip-hero} end={end-hero} active={rail.gameObject.activeInHierarchy} collider={box.enabled} prefabDamage={(rail.gameObject.activeInHierarchy?damage.GetDamageDealt():0)}";
+        return $"beam=True power={Power} braced={RapidHeld} drift={drift:F3} maxDrift={Mathf.Max(maxDrift,drift):F3} glowSamples={glowSamples} glowChanges={glowChanges} priorArc={priorArc}/{priorChanges} blade={blade!=null && Power>1} width={box.size.y*Mathf.Abs(rail.lossyScale.y):F3} artScale={(light?light.localScale.y:0f):F1} follow={following} arcFrames={alignedFrames} arcShift={ringShift:F3} charge={elapsed:F3} length={length:F2} wall={wall} tip={tip-hero} end={end-hero} active={rail.gameObject.activeInHierarchy} collider={box.enabled} prefabDamage={(rail.gameObject.activeInHierarchy?damage.GetDamageDealt():0)}";
     }
 }

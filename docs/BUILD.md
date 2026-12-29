@@ -20,7 +20,7 @@ foreach ($suite in 'Balance','Forge','Arsenal','Overdrive') {
 准备未解压的 [BepInExPack Silksong 1.0.3](https://thunderstore.io/c/hollow-knight-silksong/p/silksong_modding/BepInExPack_Silksong/1.0.3/) ZIP，脚本会运行四组测试，检查 SHA-256、插件和说明文件版本、包内路径及两版 DLL 的一致性。输出目录使用新目录。
 
 ```powershell
-pwsh -NoProfile -File scripts/Package.ps1 -LoaderZip 'X:\Downloads\pack.zip' -OutputDir './dist/v1.1.0'
+pwsh -NoProfile -File scripts/Package.ps1 -LoaderZip 'X:\Downloads\pack.zip' -OutputDir './dist/v1.1.8'
 ```
 
 Mod 包只含插件及说明。Full 包另含 Windows 加载器、默认配置和第三方声明。两版均不收集本机 plugins、存档、配置、游戏程序集或录制素材。验证下载文件可用 `Get-FileHash -Algorithm SHA256` 对照 SHA256SUMS.txt。

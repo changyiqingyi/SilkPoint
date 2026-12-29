@@ -8,6 +8,22 @@ internal static class ForgePath
 {
     public const float DegreesPerSecond=1800f, Retry=.08f;
     public static bool Allowed(int weapon,float aimY)=>weapon==1 && aimY>=0;
+    public static bool GuidedSupport(int weapon,bool support,bool overloaded,bool hunt)=>
+        hunt && support && overloaded && (weapon==2 || weapon==4);
+    // Only the hunt rack gets a wider fan. Keep its centre round responsive.
+    public static float HuntSpread(int pellet)=>pellet switch{
+        1=>-11f,2=>11f,3=>-22f,4=>22f,_=>0f
+    };
+    public static float FanTravel(float range)=>Math.Min(4.5f,.42f*range);
+    public static bool KeepFan(float travel,float limit,float distance,float step)=>
+        travel+.5f*step<limit && distance>1.6f*step;
+    public static int Reservations(int id,int[] assigned,int count){
+        int hits=0;
+        for(int i=0;i<count;i++)if(assigned[i]==id)hits++;
+        return hits;
+    }
+    public static bool Prefer(int hits,float score,int bestHits,float bestScore)=>
+        hits<bestHits || (hits==bestHits && score<bestScore);
     public static bool Targetable(bool active,bool dormant,bool rendered,bool simulated,bool hurtbox)=>
         active && !dormant && rendered && simulated && hurtbox;
     public static float Score(float distance,float alignment)=>

@@ -14,20 +14,23 @@ internal static class GunBalance
 
     // DamageStack already adds the native kit term. Adjust only that term,
     // keeping fire and other tool bonuses additive. Beads use their own table.
-    static float KitDelta(int weapon,float kit)=>weapon switch{
-        1 or 3=>.06f*kit,
+    static float KitDelta(int weapon,float kit,bool rebalanced)=>weapon switch{
+        1=>.06f*kit,
+        // Scale only the kit contribution. Weaver keeps 11 at kit 0, its
+        // five charge steps, and the full native additive elemental bonuses.
+        3=>(rebalanced?-.25f:.06f)*kit,
         2=>.47f*kit, // Smaller integer base for each of five pellets.
         4=>-kit,
         _=>throw new ArgumentOutOfRangeException(nameof(weapon))
     };
     // Subtract once after the native tool multipliers and rounding.
     public static int Pellet(int damage)=>damage>1?damage-1:damage;
-    public static int Panel(int weapon,int level,float bonus){
-        int raw=(int)Math.Round(Base(weapon,level)*(1f+bonus+KitDelta(weapon,bonus)));
+    public static int Panel(int weapon,int level,float bonus,bool rebalanced){
+        int raw=(int)Math.Round(Base(weapon,level)*(1f+bonus+KitDelta(weapon,bonus,rebalanced)));
         return weapon==2?Pellet(raw):raw;
     }
-    public static float Adjustment(int weapon,float nativeBonus,float fireMultiplier)=>
-        (fireMultiplier-1f)+KitDelta(weapon,nativeBonus);
+    public static float Adjustment(int weapon,float nativeBonus,float fireMultiplier,bool rebalanced)=>
+        (fireMultiplier-1f)+KitDelta(weapon,nativeBonus,rebalanced);
 
     // Units are sixths. Each non-piercing projectile pays at most once.
     public static int SilkSixths(int weapon,int uniqueHit)=>uniqueHit switch {

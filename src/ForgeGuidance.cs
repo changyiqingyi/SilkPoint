@@ -7,7 +7,8 @@ internal sealed partial class GunShot
 {
     HealthManager lockOn;
     Rigidbody2D bullet;
-    float turn,nextScan;
+    float turn,nextScan,fanLimit;
+    Vector2 fanOrigin;
     int launchRoom;
     public string Tracking{get;private set;}
     public float Turned=>turn;
@@ -15,6 +16,7 @@ internal sealed partial class GunShot
     void DropLock(){
         lockOn=null;
         bullet=null;
+        fanLimit=0;
     }
     // A summoned enemy can stay in EnumerateActiveEnemies with positive HP
     // while its FSM has hidden the mesh and disabled its damage collider.
@@ -56,12 +58,13 @@ internal sealed partial class GunShot
         return target;
     }
 
-    void Guide(float aimY){
+    void Guide(float aimY,bool hunt,int[] assigned,int pellet){
         DropLock();
         Tracking=null;
         turn=0;
-        if(Weapon!=1)return;
-        if(!ForgePath.Allowed(Weapon,aimY)){
+        bool guided=ForgePath.GuidedSupport(Weapon,Support,Overloaded,hunt);
+        if(Weapon!=1 && !guided)return;
+        if(!guided && !ForgePath.Allowed(Weapon,aimY)){
             Tracking="down";
             Plugin.TraceLock($"forgeStraight #{Number} support={Support} down=True");
             return;
@@ -70,15 +73,21 @@ internal sealed partial class GunShot
         if(!bullet || !bullet.simulated){DropLock();return;}
         launchRoom=SceneManager.GetActiveScene().handle;
         Tracking="straight";
-        Acquire(bullet.position,bullet.linearVelocity);
+        Acquire(bullet.position,bullet.linearVelocity,assigned,pellet);
+        if(assigned!=null){
+            assigned[pellet]=lockOn?lockOn.GetInstanceID():0;
+            if(pellet!=0 && lockOn && guided && Weapon==2){
+                fanOrigin=bullet.position;
+                fanLimit=ForgePath.FanTravel(Vector2.Distance(fanOrigin,lockOn.TargetPoint));
+            }
+        }
         if(!lockOn)Plugin.TraceLock($"forgeStraight #{Number} support={Support} down=False");
     }
-    void Acquire(Vector2 from,Vector2 velocity){
-        nextScan=Time.time+ForgePath.Retry;
-        Vector2 forward=velocity.normalized;
+    internal static HealthManager SelectEnemy(Vector2 from,Vector2 forward,out int candidates,int[] assigned=null,int pellet=0){
         float best=float.PositiveInfinity;
+        int bestHits=int.MaxValue;
         HealthManager chosen=null;
-        int candidates=0;
+        candidates=0;
         foreach(var enemy in HealthManager.EnumerateActiveEnemies()){
             if(!Eligible(enemy,true))continue;
             Vector2 point=enemy.TargetPoint;
@@ -86,18 +95,24 @@ internal sealed partial class GunShot
             float score=ForgePath.Score(offset.magnitude,Vector2.Dot(forward,offset.normalized));
             if(float.IsInfinity(score) || Physics2D.Linecast(from,point,1<<8).collider)continue;
             candidates++;
-            if(score>=best)continue;
-            best=score;chosen=enemy;
+            int hits=assigned==null?0:ForgePath.Reservations(enemy.GetInstanceID(),assigned,pellet);
+            if(!ForgePath.Prefer(hits,score,bestHits,best))continue;
+            bestHits=hits;best=score;chosen=enemy;
         }
+        return chosen;
+    }
+    void Acquire(Vector2 from,Vector2 velocity,int[] assigned=null,int pellet=0){
+        nextScan=Time.time+ForgePath.Retry;
+        var chosen=SelectEnemy(from,velocity.normalized,out int candidates,assigned,pellet);
         // A solid enemy in the way would absorb the shot. Aim for that
         // enemy from the outset rather than tracking a body behind it.
         var requested=chosen;
-        if(chosen && candidates>1)chosen=FirstBody(from,chosen);
+        if(chosen && candidates>1 && assigned==null)chosen=FirstBody(from,chosen);
         lockOn=chosen;
         if(!chosen)return;
         Tracking=chosen.name;
         Vector2 delta=(Vector2)chosen.TargetPoint-from;
-        Plugin.TraceLock($"forgeLock #{Number} support={Support} target={Tracking} id={chosen.GetInstanceID()} from={from} to={chosen.TargetPoint} velocity={velocity} angle={Vector2.Angle(velocity,delta):F1} distance={delta.magnitude:F1} age={Time.time-FiredAt:F3} candidates={candidates} front={requested!=chosen} type={(int)chosen.EnemyType}");
+        Plugin.TraceLock($"forgeLock #{Number} support={Support} target={Tracking} id={chosen.GetInstanceID()} from={from} to={chosen.TargetPoint} velocity={velocity} angle={Vector2.Angle(velocity,delta):F1} distance={delta.magnitude:F1} age={Time.time-FiredAt:F3} candidates={candidates} front={requested!=chosen} weapon={Label} group={Group} type={(int)chosen.EnemyType}");
     }
     void FixedUpdate(){
         if(!bullet)return;
@@ -114,6 +129,7 @@ internal sealed partial class GunShot
             if(lockOn){
                 Plugin.TraceLock($"forgeDrop #{Number} target={Tracking} id={lockOn.GetInstanceID()} inactive={!Eligible(lockOn)} age={Time.time-FiredAt:F3}");
                 lockOn=null;
+                fanLimit=0;
                 Tracking="straight";
                 nextScan=0;
             }
@@ -122,6 +138,13 @@ internal sealed partial class GunShot
             if(!lockOn)return;
         }
         Vector2 delta=(Vector2)lockOn.TargetPoint-from;
+        if(fanLimit>0){
+            float travel=Vector2.Distance(from,fanOrigin),step=v.magnitude*Time.fixedDeltaTime;
+            bool spreading=ForgePath.KeepFan(travel,fanLimit,delta.magnitude,step);
+            if(spreading && !Physics2D.Raycast(from,v.normalized,step+.18f,1<<8).collider)return;
+            Plugin.TraceLock($"huntFan #{Number} group={Group} travel={travel:F2} planned={fanLimit:F2} wall={spreading} age={Time.time-FiredAt:F3}");
+            fanLimit=0;
+        }
         if(!ForgePath.Turn(v.x,v.y,delta.x,delta.y,Time.fixedDeltaTime,out var x,out var y,out var change))return;
         Vector2 next=new Vector2(x,y);
         // A clear direct path may still have a wall inside the turn.
