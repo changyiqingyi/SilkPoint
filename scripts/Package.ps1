@@ -14,10 +14,20 @@ $out=[IO.Path]::GetFullPath($OutputDir,$PWD.Path)
 if((Test-Path $out) -and (Get-ChildItem -LiteralPath $out -Force)){throw 'Select a new or empty output folder'}
 dotnet build "$root/src/SilkPoint.csproj" -c Release "-p:GameDir=$game" -v quiet
 if($LASTEXITCODE){throw 'Build failed'}
-pwsh -NoProfile -File "$root/qa/Balance.Tests.ps1"
-if($LASTEXITCODE){throw 'Tests failed'}
+foreach($suite in 'Balance','Forge','Arsenal','Overdrive'){
+    pwsh -NoProfile -File "$root/qa/$suite.Tests.ps1"
+    if($LASTEXITCODE){throw "$suite tests failed"}
+}
+$version=([xml](Get-Content "$root/src/SilkPoint.csproj" -Raw)).Project.PropertyGroup.Version
+if($version -notmatch '^\d+\.\d+\.\d+$'){throw 'Expected a three-part version'}
+if(!(Select-String -LiteralPath "$root/src/Plugin.cs" -SimpleMatch ('[BepInPlugin(Id, "SilkPoint", "' + $version + '")]') -Quiet)){
+    throw 'Inconsistent plugin version'
+}
+foreach($file in 'README.md','RELEASE_NOTES.md','docs/install/Full.txt','docs/install/Mod.txt','docs/install/Common.txt','docs/枪械手册.md'){
+    if(!(Select-String -LiteralPath "$root/$file" -SimpleMatch $version -Quiet)){throw "Check version in $file"}
+}
 $dll="$root/src/bin/Release/netstandard2.1/SilkPoint.dll"
-if([Reflection.AssemblyName]::GetAssemblyName($dll).Version -ne [version]'1.0.0.0'){throw 'Unexpected plugin version'}
+if([Reflection.AssemblyName]::GetAssemblyName($dll).Version -ne [version]"$version.0"){throw 'Unexpected plugin version'}
 $stage=Join-Path ([IO.Path]::GetTempPath()) ('SilkPoint-'+[guid]::NewGuid().ToString('N'))
 $null=New-Item -ItemType Directory -Path $stage
 $z=[IO.Compression.ZipFile]::OpenRead($pack)
@@ -33,7 +43,7 @@ try{
         $plugin="$base/BepInEx/plugins/SilkPoint"
         $null=[IO.Directory]::CreateDirectory($plugin)
         Copy-Item $dll,"$root/docs/枪械手册.md","$root/CREDITS.md" -Destination $plugin
-        $guide="$root/docs/install-v100"
+        $guide="$root/docs/install"
         $text=(Get-Content "$guide/$flavor.txt" -Raw).TrimEnd()+[Environment]::NewLine*2+(Get-Content "$guide/Common.txt" -Raw)
         [IO.File]::WriteAllText("$base/安装说明.txt",($text -replace '\r?\n',[Environment]::NewLine),[Text.UTF8Encoding]::new($true))
         if($flavor -eq 'Full'){
@@ -44,7 +54,7 @@ try{
             Copy-Item "$root/NOTICE" "$plugin/ThirdParty" -Recurse
             foreach($meta in 'manifest.json','README.md'){Copy-PackEntry $meta "$plugin/ThirdParty/BepInExPack/$meta"}
         }
-        $name="SilkPoint-v1.0.0-$flavor.zip"
+        $name="SilkPoint-v$version-$flavor.zip"
         [IO.Compression.ZipFile]::CreateFromDirectory($base,"$stage/$name",[IO.Compression.CompressionLevel]::Optimal,$false,[Text.Encoding]::UTF8)
         $check="$stage/check-$flavor"
         [IO.Compression.ZipFile]::ExtractToDirectory("$stage/$name",$check)

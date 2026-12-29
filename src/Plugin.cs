@@ -10,12 +10,13 @@ namespace SilkPoint;
 
 [HarmonyPatch]
 [BepInDependency("local.knightcrest",BepInDependency.DependencyFlags.SoftDependency)]
-[BepInPlugin(Id, "SilkPoint", "1.0.0")]
-public sealed class Plugin : BaseUnityPlugin
+[BepInPlugin(Id, "SilkPoint", "1.1.0")]
+public sealed partial class Plugin : BaseUnityPlugin
 {
     const string Id="local.silkpoint";
     readonly FireCycle cycle=new();
     static Plugin live;
+    internal static void TraceLock(string line){if(live)live.Logger.LogDebug(line);}
     Harmony patches;
     HeroController owner;
     SilkGun gun;
@@ -23,6 +24,7 @@ public sealed class Plugin : BaseUnityPlugin
     bool wasAttacking;
     string lastSprint;
     bool selected, held;
+    int architectTrigger;
     int scene, shots;
     int weapon=1;
     readonly RosaryMagazine magazine=new();
@@ -72,6 +74,7 @@ public sealed class Plugin : BaseUnityPlugin
         }
     }
     void Awake(){
+        overdriveEnabled=Config.Bind("Overdrive","Enabled",true,"Silk Overdrive / 丝线过载. A successful Bind arms three supporting guns for six seconds.");
         remembered=Config.Bind("Input","LastWeapon",1,"1 Forge, 2 Architect, 3 Weaver, 4 Rosary");
         weapon=WeaponKeys.Choose(WeaponKeys.Toggle,false,remembered.Value);
         BindSteady();
@@ -79,16 +82,17 @@ public sealed class Plugin : BaseUnityPlugin
         try {
             patches.PatchAll(typeof(Plugin));
             patches.PatchAll(typeof(BraceActions));
-            if(patches.GetPatchedMethods().Count()!=13+BraceActions.Names.Length)throw new InvalidOperationException("Incomplete attack hooks");
+            if(patches.GetPatchedMethods().Count()!=17+BraceActions.Names.Length)throw new InvalidOperationException("Incomplete attack hooks");
             live=this;
-            Logger.LogInfo("SilkPoint 1.0.0 ready | Taunt Toggle / 1 Forge / 2 Architect / 3 Weaver / 4 Rosary | "+Application.version);
+            Logger.LogInfo("SilkPoint 1.1.0 ready | 丝线过载 enabled="+overdriveEnabled.Value+" | Taunt Toggle / 1 Forge / 2 Architect / 3 Weaver / 4 Rosary | "+Application.version);
         }catch(Exception e){patches.UnpatchSelf();Logger.LogError(e);enabled=false;}
     }
-    void OnDisable(){ResetGun();}
+    void OnDisable(){EndOverdrive("disable");ResetGun();}
     void OnDestroy(){
         if(live!=this)return;
         live=null;
-        SoftIcon.Clear();ElementFx.Release();
+        EndOverdrive("destroy");
+        SoftIcon.Clear();ElementFx.Release();ForgeDrop.Release();
         patches?.UnpatchSelf();
         ResetGun();
     }
@@ -99,11 +103,14 @@ public sealed class Plugin : BaseUnityPlugin
         owner=null;
     }
     void ResetGun(){
+        ResetArsenal();
         selected=held=wasAttacking=false; ReleaseVisual();
+        ReleaseSupports();
         hud?.Dispose();hud=null;
         lastSprint=null;
     }
     void Fail(Exception e){
+        EndOverdrive("fault");
         ResetGun();
         Logger.LogError("Returned to needle: "+e);
     }
@@ -221,11 +228,17 @@ public sealed class Plugin : BaseUnityPlugin
 
     int halfPart;
     HeroController silkOwner;
+    // Match the game's two explicit exclusions. Serialized encounters like
+    // Phantom use valid values (1) not named in the current EnemyTypes enum.
+    internal static bool CombatTarget(HealthManager target)=>
+        target.EnemyType!=HealthManager.EnemyTypes.Shade &&
+        target.EnemyType!=HealthManager.EnemyTypes.Armoured;
     int Reward(GunShot shot,HealthManager target,HitInstance hit){
         var hero=shot.Owner;
+        if(shot.Support)return 0;
         if(!hero || hero!=HeroController.UnsafeInstance || hero.cState.dead || hero.cState.transitioning ||
             hit.DamageDealt<=0 || target.DoNotGiveSilk ||
-            target.EnemyType!=HealthManager.EnemyTypes.Regular)return 0;
+            !CombatTarget(target))return 0;
         int amount=shot.Credit.Claim(shot.Weapon,target.GetInstanceID(),hit.IsFirstHit);
         if(shot.Volley!=null)amount=shot.Volley.Limit(amount);
         if(amount==0)return 0;
@@ -267,7 +280,7 @@ public sealed class Plugin : BaseUnityPlugin
         live.Logger.LogDebug($"statusTick t={Time.time:F3} tag={__instance.name} element={__instance.NailElement} target={t.name} id={t.GetInstanceID()} hpDelta={__state-t.hp}");
     }
     [HarmonyPrefix,HarmonyPatch(typeof(HealthManager),"TakeDamage")]
-    static void BeforeDamage(ref HitInstance __0,int ___hp,out int __state){
+    static void BeforeDamage(HealthManager __instance,ref HitInstance __0,int ___hp,out int __state){
         __state=___hp;
         if(!live || !live.isActiveAndEnabled)return;
         var s=GunShot.Find(__0.Source);
@@ -275,7 +288,11 @@ public sealed class Plugin : BaseUnityPlugin
         // Only our Architect rounds bypass the native rapid-hit divisor.
         // Scale the rounded direct hit only. Do not multiply status ticks or silk.
         if(s.Weapon==3 && s.Power>1)__0.DamageDealt=WeaverCharge.Damage(__0.DamageDealt,s.Power);
-        if(s.Weapon==2)__0.SpecialType &= ~SpecialTypes.RapidBullet;
+        if(s.Weapon==2){
+            __0.SpecialType &= ~SpecialTypes.RapidBullet;
+            __0.DamageDealt=GunBalance.Pellet(__0.DamageDealt);
+        }
+        if(s.Support)__0.DamageDealt=OverdriveCycle.Damage(__0.DamageDealt);
         if(__0.IsFirstHit && __0.PoisonDamageTicks<=0 && GlobalSettings.Gameplay.PoisonPouchTool.Status.IsEquipped)
             __0.PoisonDamageTicks=Math.Max(1,s.Damager.PoisonDamageTicks);
     }
@@ -287,9 +304,11 @@ public sealed class Plugin : BaseUnityPlugin
             if(!s || s.Damager.attackType!=__0.AttackType)return;
             s.OnDirectHit();
             int gain=live.Reward(s,__instance,__0);
+            if(s.Weapon==2 && s.Volley!=null && !s.Support && __0.IsFirstHit && __0.DamageDealt>0 && CombatTarget(__instance))
+                live.ArchitectHit(s);
             var pd=s.Owner.playerData;
-            live.Logger.LogDebug($"gunHit #{s.Number} weapon={s.Label} target={__instance.name} raw={__0.DamageDealt} power={s.Power} multiplier={__0.Multiplier:F3} hpDelta={__state-___hp} poison={__0.PoisonDamageTicks} fire={__0.NailElement} credit={gain}/6 silk={pd.silk}+{pd.silkParts}/3 half={live.halfPart} ribbonAfterHit={s.RibbonVisible} t={Time.time:F3} id={__instance.GetInstanceID()}");
-            if(live.selected && live.kick.Hit(s))live.Logger.LogDebug("down hit confirmed damage="+(__state-___hp));
+            live.Logger.LogDebug($"gunHit #{s.Number} weapon={s.Label} target={__instance.name} raw={__0.DamageDealt} power={s.Power} multiplier={__0.Multiplier:F3} hpDelta={__state-___hp} poison={__0.PoisonDamageTicks} fire={__0.NailElement} credit={gain}/6 overdrive={s.Overloaded} support={s.Support} silk={pd.silk}+{pd.silkParts}/3 half={live.halfPart} ribbonAfterHit={s.RibbonVisible} t={Time.time:F3} id={__instance.GetInstanceID()} tracking={s.Tracking} turn={s.Turned:F1} type={(int)__instance.EnemyType} noSilk={__instance.DoNotGiveSilk} first={__0.IsFirstHit}");
+            if(!s.Support && live.selected && live.kick.Hit(s))live.Logger.LogDebug("down hit confirmed damage="+(__state-___hp));
         }catch(Exception e){live.Fail(e);}
     }
 
@@ -321,14 +340,20 @@ public sealed class Plugin : BaseUnityPlugin
     }
     void TryFire(){
         if((weapon!=4 && !cycle.Due(Time.time)) || !Free(owner) || !owner.CanAttack() || Time.timeScale<=0 || !Application.isFocused)return;
-        if(weapon==4 && magazine.Count==0)return;
-        if(owner.cState.isPaused || !gun.StartOrReady())return;
+        SyncOverdrive(owner);
+        bool boosted=Overloaded(owner);
+        if(weapon==4 && magazine.Count==0 && !boosted)return;
+        if(owner.cState.isPaused)return;
+        if(weapon==3 && boosted){
+            // Fire a base beam directly. No wind-up, release latch or movement lock.
+            if(gun.Charging)gun.CancelCharge();
+        }else if((!held && !gun.Charging) || !gun.StartOrReady())return;
         var aim=gun.Aim();
         int group=shots+1;
         int count=weapon==2?FireCycle.Pellets:1;
         int side=gun.Side;
         bool down=aim.y<0 && !owner.cState.onGround;
-        var volley=weapon==2?new VolleyCredit():null;
+        var volley=weapon==2?new VolleyCredit(aim.x,aim.y,scene):null;
         int kit=owner.playerData.ToolKitUpgrades;
         for(int round=0;round<count;round++){
             float spread=weapon==4?UnityEngine.Random.Range(-2f,2f):weapon==2?FireCycle.Spread(round,aim.x,aim.y,side):0;
@@ -336,17 +361,22 @@ public sealed class Plugin : BaseUnityPlugin
             if(round==0){
                 kick.Fire(owner,aim,group,IsSteady(),weapon==2);
                 if(weapon!=4)cycle.Fired(Time.time,weapon);
-                else{
+                else if(!boosted){
                     magazine.Spend();
                     if(magazine.Count==0)gun.ReleaseTrigger();
                 }
             }
+            if(boosted && round==0){
+                overdrive.PrimaryFired(weapon);
+                primaryFrame=Time.frameCount;
+                primaryAim=aim;
+            }
             shots++;
             var mark=shot.GetComponent<GunShot>()??shot.gameObject.AddComponent<GunShot>();
-            mark.Arm(shots,weapon,gun.Label,owner,group,down,aim.x==0,gun.Power);
+            mark.Arm(shots,weapon,gun.Label,owner,group,down,aim.x==0,gun.Power,boosted,false,aim.y);
             mark.Volley=volley;
             int panel=GunBalance.Panel(weapon,kit,kit*GlobalSettings.Gameplay.ToolKitDamageIncrease)*mark.Power;
-            Logger.LogDebug($"shot #{shots} t={Time.time:F3} ground={owner.cState.onGround} {result} weapon={gun.Label} kit={kit} panel={panel} tagged={mark.Damager!=null} nativeElement={mark.NativeElement} pouch={mark.Pouch} fire={mark.Element} trail={mark.Trail} group={group} round={round+1} spread={spread} ammo={magazine.Count}");
+            Logger.LogDebug($"shot #{shots} t={Time.time:F3} ground={owner.cState.onGround} {result} weapon={gun.Label} kit={kit} panel={panel} tagged={mark.Damager!=null} nativeElement={mark.NativeElement} pouch={mark.Pouch} fire={mark.Element} trail={mark.Trail} group={group} round={round+1} spread={spread} ammo={magazine.Count} overdrive={boosted}");
         }
     }
     void Update(){
@@ -388,6 +418,7 @@ public sealed class Plugin : BaseUnityPlugin
                 selected=true;
             }
             if(key!=0 || h!=owner || scene!=room || gun==null || !gun.Valid){
+                if(scene!=room || weapon!=2)ResetArsenal();
                 ReleaseVisual();
                 owner=h;
                 scene=room;
@@ -411,22 +442,30 @@ public sealed class Plugin : BaseUnityPlugin
     void LateUpdate(){
         bool cannonMode=selected && weapon==4;
         var hero=HeroController.UnsafeInstance;
+        SyncOverdrive(hero);
         if(magazine.Count<RosaryMagazine.Capacity && hero && hero.isActiveAndEnabled && hero.cState!=null &&
             !hero.cState.isPaused && !hero.cState.dead && !hero.cState.transitioning && Application.isFocused)
             magazine.Tick(Time.deltaTime,cannonMode && (held || gun?.Charging==true || gun?.Spraying==true));
         if(!selected)return;
-        hud?.Draw(cannonMode?magazine.Fill:(gun?.RingFill??1f),cannonMode);
-        if(gun==null)return;
+        if(weapon==2)UpdateArsenal();
+        hud?.Draw(cannonMode?magazine.Fill:weapon==2?ArsenalFill():(gun?.RingFill??1f),cannonMode);
+        if(gun==null){ReleaseSupports();return;}
         try{
-            if(!owner || !gun.Valid){ReleaseVisual();return;}
-            if(scene!=SceneManager.GetActiveScene().handle){ReleaseVisual();return;}
-            if(!owner.isActiveAndEnabled){gun.CancelCharge();gun.Draw(false);return;}
+            if(!owner || !gun.Valid){ReleaseSupports();ReleaseVisual();return;}
+            if(scene!=SceneManager.GetActiveScene().handle){ReleaseSupports();ReleaseVisual();return;}
+            if(!owner.isActiveAndEnabled){ReleaseSupports();gun.CancelCharge();gun.Draw(false);return;}
             string sample=gun.Sample();
             if(sample!=null)Logger.LogDebug(sample);
             var wallReport=gun.WallReport(held);
             if(wallReport!=null)Logger.LogDebug(wallReport);
             var input=InputHandler.Instance;
             if(!input || input.inputActions?.Attack?.IsPressed!=true || !Application.isFocused || Time.timeScale<=0)held=false;
+            else if(weapon==2 && !owner.cState.isPaused && Free(owner))held=true;
+            int trigger=weapon==2?((input && input.inputActions?.Attack?.IsPressed==true?1:0)|(held?2:0)):0;
+            if(trigger!=architectTrigger){
+                architectTrigger=trigger;
+                if(weapon==2)Logger.LogDebug($"architectTrigger t={Time.time:F3} pressed={(trigger&1)!=0} held={held} due={cycle.Due(Time.time)}");
+            }
             if(weapon==3 && gun.Charging)owner.ResetInputQueues();
             if(!held)gun.ReleaseTrigger();
             if((gun.Charging || gun.Spraying) && (!Free(owner) || !owner.CanAttack() || !Application.isFocused || Time.timeScale<=0 || owner.cState.isPaused)){
@@ -439,17 +478,19 @@ public sealed class Plugin : BaseUnityPlugin
                 Logger.LogDebug($"meleeState t={Time.time:F3} attacking={state.attacking} sprint={sprint} held={held}");
             lastSprint=sprint;
             wasAttacking=state.attacking;
-            gun.Draw(!state.dead && !state.transitioning && !state.isCaptured && !state.isInCutsceneMovement &&
+            bool show=!state.dead && !state.transitioning && !state.isCaptured && !state.isInCutsceneMovement &&
                 !state.isToolThrowing && !state.casting && !state.isBinding && !state.isUsingSilkSkill &&
                 !state.focusing && !state.recoiling && !state.isHarpoonDashing && !state.mantling &&
-                !state.attacking && (owner.CanInput() || state.isPaused || state.dashing));
+                !state.attacking && (owner.CanInput() || state.isPaused || state.dashing);
+            gun.Draw(show);
+            if(Overloaded(owner))UpdateSupports(show);
             var pose=gun.PoseReport();
             if(pose!=null)Logger.LogDebug(pose);
         }catch(Exception e){Fail(e);}
     }
 }
 
-internal sealed class SilkGun : IDisposable
+internal sealed partial class SilkGun : IDisposable
 {
     readonly GameObject prefab, visual;
     readonly HeroController hero;
@@ -493,7 +534,7 @@ internal sealed class SilkGun : IDisposable
     readonly Sprite modeIcon;
     readonly Vector2 socket,muzzle;
     public readonly string Label;
-    readonly bool architect;
+    readonly bool architect,rosary;
     static Sprite InventoryIcon(HeroController h,string label,out Sprite modeIcon){
         string toolName="WebShot "+label;
         var antic=h.toolsFSM.FsmStates.First(s=>s.Name=="WebShot Antic "+label[0]);
@@ -506,10 +547,10 @@ internal sealed class SilkGun : IDisposable
     }
     public Sprite ModeIcon=>modeIcon?modeIcon:renderer.sprite;
     public bool NativeIcon=>modeIcon!=null;
-    public SilkGun(HeroController h,int weapon){
+    public SilkGun(HeroController h,int weapon,bool support=false){
         architect=weapon==2;
         bool weaver=weapon==3;
-        bool rosary=weapon==4;
+        rosary=weapon==4;
         Label=rosary?"Rosary":weaver?"Weaver":architect?"Architect":"Forge";
 
         hero=h;
@@ -527,7 +568,7 @@ internal sealed class SilkGun : IDisposable
         }
         var audio=rosary?actions.OfType<AudioPlaySimple>().FirstOrDefault()?.oneShotClip?.Value as AudioClip
             :actions.OfType<PlayAudioEvent>().FirstOrDefault()?.audioClip?.Value as AudioClip;
-        visual=new GameObject("SilkPoint "+Label){layer=h.gameObject.layer};
+        visual=new GameObject((support?"SilkPoint Support ":"SilkPoint ")+Label){layer=h.gameObject.layer};
         try{
             visual.transform.SetParent(h.transform,false);
             renderer=visual.AddComponent<SpriteRenderer>();
@@ -537,12 +578,13 @@ internal sealed class SilkGun : IDisposable
                 socket=rosary?Point(.71f,.69f):Point(.68f,.665f);
                 muzzle=rosary?Point(.16f,.16f):Point(.06f,.13f);
             }else{
-                var display=architect?SoftIcon.Architect:SoftIcon.Forge;
+                var display=support?(architect?SoftIcon.ArchitectSupport:SoftIcon.ForgeSupport)
+                    :(architect?SoftIcon.Architect:SoftIcon.Forge);
                 renderer.sprite=display.Get(icon);
                 socket=display.Socket;
                 muzzle=display.Muzzle;
             }
-            if(weaver){
+            if(weaver && !support){
                 try{pose=new WeaverPose(h,main);}
                 catch(Exception e){Debug.LogWarning("SilkPoint native pose unavailable "+e);}
             }
@@ -552,7 +594,7 @@ internal sealed class SilkGun : IDisposable
             sound=visual.AddComponent<AudioSource>();
             sound.playOnAwake=false;
             sound.clip=audio;
-            if(rosary)cannon=new RosaryCannon(h,sound);
+            if(rosary && !support)cannon=new RosaryCannon(h,sound);
             var source=h.GetComponent<AudioSource>();
             if(source)sound.outputAudioMixerGroup=source.outputAudioMixerGroup;
             if(weaver){
@@ -687,7 +729,7 @@ internal sealed class SilkGun : IDisposable
                 return;
             }
             pose?.Hide();
-        }else if(!GripFit.VisibleDuringShot(age,pressing) && !(architect && pressing && age<.40f)){renderer.enabled=false;return;}
+        }else if(!GripFit.VisibleDuringShot(age,pressing) && !(architect && firedAt>=0 && pressing)){renderer.enabled=false;return;}
         renderer.enabled=true;
         float face=OnWall?-WallSide:hero.cState.facingRight?1:-1;
         var dir=Charging?Aim():(cannon!=null || beam!=null || age<(architect?.145f:.095f) || !pressing?lastShot:Aim());
@@ -789,12 +831,23 @@ internal sealed class SilkGun : IDisposable
             if(sound.clip)sound.PlayOneShot(sound.clip,.65f);
             return $"frame={frameName} tucked={tucked} attached={attached} exitGuard={guardedExit} side={shotSide} aim={dir} nativePose={Horizontal(dir)} {info}";
         }
-        Vector2 trajectory=Quaternion.Euler(0,0,spread)*(Vector3)dir;
         pos.z=origin.z;
         Vector3 tip=pos;
+        var body=LaunchRound(origin,ref pos,dir,spread,out shot,out bool wall);
+        var bullet=shot.gameObject;
+        if(sampleCount<12 || attached || wall){sample=body;start=pos;sampleCount++;}
+        if(first && cannon==null && sound.clip)sound.PlayOneShot(sound.clip,architect?.82f:.65f);
+        Vector2 gap=body.position-(Vector2)tip;
+        var rc=cannon!=null?$"rcPose={CannonSide(dir)} bead={bullet.name} ":"";
+        rc+=$"prefabDamage={bullet.GetComponentInChildren<DamageEnemies>(true)?.GetDamageDealt()} ";
+        return $"{rc}frame={frameName} tucked={tucked} attached={attached} exitGuard={guardedExit} side={shotSide} aim={dir} id={bullet.GetInstanceID()} offset={pos-origin} tip={tip-origin} gap={gap.magnitude:F4} v={body.linearVelocity} wall={wall} active={bullet.activeInHierarchy}";
+    }
+    // Both mounts use the same stock projectile, terrain check and native velocity signal.
+    Rigidbody2D LaunchRound(Vector3 origin,ref Vector3 pos,Vector2 dir,float spread,out Transform shot,out bool wall){
+        Vector2 trajectory=Quaternion.Euler(0,0,spread)*(Vector3)dir;
         Vector2 path=pos-origin;
         var block=Physics2D.Raycast(origin,path.normalized,path.magnitude+.24f,1<<8);
-        bool wall=block.collider;
+        wall=block.collider;
         if(wall)pos=origin+(Vector3)path.normalized*Mathf.Max(0,block.distance-.32f);
         var bullet=ObjectPoolExtensions.Spawn(prefab,pos);
         if(!bullet)throw new InvalidOperationException("Bullet pool returned null");
@@ -802,19 +855,14 @@ internal sealed class SilkGun : IDisposable
         if(!body){ObjectPoolExtensions.Recycle(bullet);throw new InvalidOperationException("Spawn missing body");}
         shot=bullet.transform;
         bullet.transform.rotation=Quaternion.Euler(0,0,Mathf.Atan2(trajectory.y,trajectory.x)*Mathf.Rad2Deg);
-        if(cannon!=null)bullet.transform.localScale=prefab.transform.localScale;
-        body.linearVelocity=trajectory*(cannon!=null?40f:architect?60f:45f);
-        if(cannon!=null){
+        if(rosary)bullet.transform.localScale=prefab.transform.localScale;
+        body.linearVelocity=trajectory*(rosary?40f:architect?60f:45f);
+        if(rosary){
             bullet.GetComponent<IProjectile>()?.VelocityWasSet();
-            cannon.Fired(pos,dir);
+            cannon?.Fired(pos,dir);
         }
-        BlackThreadState.HandleDamagerSpawn(h.gameObject,bullet);
+        BlackThreadState.HandleDamagerSpawn(hero.gameObject,bullet);
         firedAt=Time.time;
-        if(sampleCount<12 || attached || wall){sample=body;start=pos;sampleCount++;}
-        if(first && cannon==null && sound.clip)sound.PlayOneShot(sound.clip,architect?.82f:.65f);
-        Vector2 gap=body.position-(Vector2)tip;
-        var rc=cannon!=null?$"rcPose={CannonSide(dir)} bead={bullet.name} ":"";
-        rc+=$"prefabDamage={bullet.GetComponentInChildren<DamageEnemies>(true)?.GetDamageDealt()} ";
-        return $"{rc}frame={frameName} tucked={tucked} attached={attached} exitGuard={guardedExit} side={shotSide} aim={dir} id={bullet.GetInstanceID()} offset={pos-origin} tip={tip-origin} gap={gap.magnitude:F4} v={body.linearVelocity} wall={wall} active={bullet.activeInHierarchy}";
+        return body;
     }
 }

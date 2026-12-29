@@ -241,9 +241,10 @@ internal sealed class WeaverBeam : IDisposable
     }
     public string Fire(Vector3 hero,Vector3 tip,Vector2 dir,out Transform shot){
         following=false;
-        float elapsed=clock.Elapsed(Time.time);
-        Power=clock.Level(Time.time);
-        float drift=motion?Vector2.Distance(anchorPosition,motion.position):0;
+        float elapsed=Charging?clock.Elapsed(Time.time):0;
+        Power=Charging?clock.Level(Time.time):1;
+        float drift=Charging && motion?Vector2.Distance(anchorPosition,motion.position):0;
+        if(!Charging){maxDrift=0;glowSamples=glowChanges=alignedFrames=0;ringShift=0;}
         Cancel();
         impact.SetActive(false);
         // Clip the segment inside the weapon too, so a muzzle past a thin

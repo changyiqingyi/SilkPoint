@@ -4,11 +4,11 @@ namespace SilkPoint;
 
 // A marker on the pooled root expires when that root is spawned again.
 // No edits are made to the prefab, tool asset, or shared damage reference.
-internal sealed class GunShot : MonoBehaviour
+internal sealed partial class GunShot : MonoBehaviour
 {
     public int Number,Weapon,Group,Power=1;
     public float FiredAt;
-    public bool Downward,VerticalDown;
+    public bool Downward,VerticalDown,Overloaded,Support;
     public string Label;
     public HeroController Owner;
     public DamageEnemies Damager;
@@ -28,22 +28,34 @@ internal sealed class GunShot : MonoBehaviour
     ElementFx fx;
     public string Trail{get;private set;}
     public bool RibbonVisible=>fx?.Visible??false;
-    public void OnDirectHit(){if(Weapon!=3)fx?.Hide();}
-    void OnDisable(){fx?.Hide();}
+    ForgeDrop drop;
+    public void OnDirectHit(){DropLock();if(Weapon!=3)fx?.Hide();}
+    void OnDisable(){drop?.Restore();DropLock();fx?.Hide();}
     void LateUpdate(){if(Number!=0)fx?.Draw();}
     void Detach(){if(Damager)Damager.HitResponded-=Responded;}
-    void OnDestroy(){Detach();}
+    void OnDestroy(){drop?.Dispose();Detach();}
     void Responded(DamageEnemies.HitResponse hit){
         if(Number!=0 && Downward && hit.Hit.Source==Damager.gameObject)Plugin.ObjectHit(this,hit);
     }
-    void OnEnable(){Detach();Downward=false;Number=0;Owner=null;Volley=null;Damager=null;Fire=null;}
-    public void Arm(int number,int weapon,string label,HeroController owner,int group,bool down,bool vertical,int power){
+    void OnEnable(){drop?.Restore();DropLock();Detach();Downward=VerticalDown=Overloaded=Support=false;Number=0;Owner=null;Volley=null;Damager=null;Fire=null;}
+    public void Arm(int number,int weapon,string label,HeroController owner,int group,bool down,bool vertical,int power,bool overloaded,bool support,float aimY){
         Detach();
+        drop?.Restore();
+
+        Overloaded=overloaded;
+        Support=support;
+        Volley=null;
         Power=weapon==3?power:1;
         Group=group;FiredAt=Time.time;Downward=down;VerticalDown=down && vertical;
         Number=number;Weapon=weapon;Label=label;Owner=owner;Credit.Reset();
+        if(weapon==1){
+            try{drop??=new ForgeDrop(transform);drop.Begin(number,support);}
+            catch(System.Exception e){drop?.Restore();Plugin.TraceLock("forgeArt fallback "+e.Message);}
+        }
         Damager=GetComponentInChildren<DamageEnemies>(true);
         if(Damager && down)Damager.HitResponded+=Responded;
+        // Optional assistance must not break straight shots on custom enemies.
+        try{Guide(aimY);}catch(System.Exception e){DropLock();Plugin.TraceLock("forgeLock fallback "+e.Message);}
         var imbue=owner.NailImbuement;
         NativeElement=imbue?imbue.GetCurrentElement(false):NailElements.None;
         Pouch=GlobalSettings.Gameplay.PoisonPouchTool.IsEquipped;

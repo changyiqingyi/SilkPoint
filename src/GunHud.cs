@@ -179,6 +179,7 @@ internal sealed class GunHud : IDisposable
             // Override only the cloned radial in LateUpdate, after stock HUD updates.
             if(ring)ring.fillAmount=fill;
             if(ringBg)ringBg.fillAmount=1f-fill;
+
             if(ring && lastStep!=fill){
                 lastStep=fill;
                 if(cannon)log.LogDebug($"ammoRing t={Time.time:F3} count={Mathf.RoundToInt(fill*RosaryMagazine.Capacity)} fill={ring.fillAmount:F3} active={ring.isActiveAndEnabled}");

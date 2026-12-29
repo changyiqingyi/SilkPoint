@@ -12,6 +12,8 @@ internal sealed class Kick
     bool weighted,combined;
     int bounceShot,checkShot,frames;
     float startY,peak;
+    readonly ContactPoint2D[] contacts=new ContactPoint2D[12];
+    bool ceiling;
     bool objectHit,vertical,shotgun;
     public bool Queued=>rebound;
 
@@ -29,6 +31,7 @@ internal sealed class Kick
         bool spent=h.GetAirdashed();
         startY=body.position.y;
         peak=0;
+        ceiling=false;
         frames=0;
         checkShot=bounceShot;
         if(h.cState.doubleJumping)h.CancelHeroJump();
@@ -43,13 +46,20 @@ internal sealed class Kick
         var state=h.cState;
         float dy=body.position.y-startY,vy=body.linearVelocity.y;
         peak=Mathf.Max(peak,dy);
+        if(!ceiling){
+            int n=body.GetContacts(contacts);
+            for(int i=0;i<n;i++){
+                var contact=contacts[i];
+                if(contact.normal.y<-.5f && contact.point.y>body.position.y){ceiling=true;break;}
+            }
+        }
         int frame=frames++;
         bool end=!active || state.onGround || state.doubleJumping || state.wallSliding || frame>=45 ||
             (frame>=1 && vy<=.05f);
         if(!end && frame!=0 && frame!=1 && frame!=2 && frame!=6)return null;
         int number=checkShot;
         if(end)checkShot=0;
-        return $"bounceArc #{number} frame={frame} dy={dy:F3} vy={vy:F2} peak={peak:F3} end={end} dashSpent={h.GetAirdashed()} dash={state.dashing} ground={state.onGround} jumping={state.jumping} double={state.doubleJumping} wall={state.wallSliding}";
+        return $"bounceArc #{number} frame={frame} dy={dy:F3} vy={vy:F2} peak={peak:F3} end={end} dashSpent={h.GetAirdashed()} dash={state.dashing} ground={state.onGround} jumping={state.jumping} double={state.doubleJumping} wall={state.wallSliding} ceiling={ceiling} recoiling={state.recoiling} active={active}";
     }
     public int Used=>used;
     public void Stop(){

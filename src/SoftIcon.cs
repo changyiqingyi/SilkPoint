@@ -9,10 +9,11 @@ namespace SilkPoint;
 internal sealed class SoftIcon
 {
     public static readonly SoftIcon Forge=new(), Architect=new(), Weaver=new();
+    public static readonly SoftIcon ForgeSupport=new(), ArchitectSupport=new();
     Sprite cached;
     Texture2D texture;
     static readonly int[] Weights={1,4,6,4,1};
-    public static void Clear(){Forge.Release();Architect.Release();Weaver.Release();}
+    public static void Clear(){Forge.Release();Architect.Release();Weaver.Release();ForgeSupport.Release();ArchitectSupport.Release();}
     void Release(){
         if(cached)Object.Destroy(cached);
         if(texture)Object.Destroy(texture);
@@ -129,8 +130,9 @@ internal sealed class SoftIcon
             }
             if(solid<w*h/10 || solid>w*h*.92f)throw new InvalidOperationException("Unexpected icon coverage");
             bool weaver=this==Weaver;
-            var tmp=weaver?null:new Color[pixels.Length];
-            for(int pass=0;!weaver && pass<2;pass++){
+            bool soften=!weaver && this!=ForgeSupport && this!=ArchitectSupport;
+            var tmp=soften?new Color[pixels.Length]:null;
+            for(int pass=0;soften && pass<2;pass++){
                 for(int y=0;y<h;y++)for(int x=0;x<w;x++){
                     var sum=Color.clear;
                     for(int j=-2;j<=2;j++){
@@ -150,7 +152,7 @@ internal sealed class SoftIcon
                 var line=Barrel.Axis(p.x,p.y);
                 profile.Add(line.u,line.v);
             }
-            profile?.Calibrate(this==Forge);
+            profile?.Calibrate((this==Forge || this==ForgeSupport));
             pixels=Fit(pixels,w,h,pad,grip,profile);
             // Use the final opaque leading edge and centre of its narrow lip.
             float front=0;
@@ -183,7 +185,7 @@ internal sealed class SoftIcon
             if(measured)end=Barrel.Pixel(front,lip/count);
             Muzzle=Socket+new Vector2(end.x,end.y)*icon.rect.width/icon.pixelsPerUnit;
             cached.name=icon.name+(weaver?"-stretch144-clean":"-slim80-clean")+removed+(measured?"-edge":"-estimate")+
-                (weaver?"-native":(this==Forge?"-guide":"-ridge")+profile.Peak.ToString("F3"));
+                (weaver?"-native":((this==Forge || this==ForgeSupport)?"-guide":"-ridge")+profile.Peak.ToString("F3"));
             return cached;
         }catch(Exception e){
             Release();Debug.LogWarning("SilkPoint soft icon fallback "+e);

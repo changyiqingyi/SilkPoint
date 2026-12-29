@@ -20,14 +20,18 @@ internal static class GunBalance
         4=>-kit,
         _=>throw new ArgumentOutOfRangeException(nameof(weapon))
     };
-    public static int Panel(int weapon,int level,float bonus)=>
-        (int)Math.Round(Base(weapon,level)*(1f+bonus+KitDelta(weapon,bonus)));
+    // Subtract once after the native tool multipliers and rounding.
+    public static int Pellet(int damage)=>damage>1?damage-1:damage;
+    public static int Panel(int weapon,int level,float bonus){
+        int raw=(int)Math.Round(Base(weapon,level)*(1f+bonus+KitDelta(weapon,bonus)));
+        return weapon==2?Pellet(raw):raw;
+    }
     public static float Adjustment(int weapon,float nativeBonus,float fireMultiplier)=>
         (fireMultiplier-1f)+KitDelta(weapon,nativeBonus);
 
     // Units are sixths. Each non-piercing projectile pays at most once.
     public static int SilkSixths(int weapon,int uniqueHit)=>uniqueHit switch {
-        1=>weapon switch{1=>4,2=>2,3=>6,4=>1,_=>0},
+        1=>weapon switch{1=>4,2=>2,3=>6,4=>2,_=>0},
         2 or 3 or 4 when weapon==3=>2,
         _=>0
     };
@@ -49,10 +53,32 @@ internal sealed class ShotCredit
 // Each valid pellet pays one third until the volley reaches one silk.
 internal sealed class VolleyCredit
 {
+    public readonly float AimX,AimY;
+    public readonly int Room;
+    public VolleyCredit(float x,float y,int room){AimX=x;AimY=y;Room=room;}
+    bool counted;
+    public bool FirstContact(){
+        if(counted)return false;
+        counted=true;
+        return true;
+    }
     int left=6;
     public int Limit(int amount){
         int paid=Math.Min(left,amount);
         left-=paid;
         return paid;
+    }
+}
+
+internal sealed class ArsenalCycle
+{
+    public int Progress{get;private set;}
+    public void Clear()=>Progress=0;
+    public bool Hit(VolleyCredit volley,bool boosted){
+        if(!volley.FirstContact())return false;
+        if(boosted)return true;
+        if(++Progress<3)return false;
+        Progress=0;
+        return true;
     }
 }

@@ -5,13 +5,14 @@ using System;
 using SilkPoint;
 public static class BalanceTests {
     public static void Run(){
-        int[,] expected={{3,5,7,9,11},{2,4,6,7,9},{11,18,25,32,39},{2,3,4,5,6}};
+        int[,] expected={{3,5,7,9,11},{1,3,5,6,8},{11,18,25,32,39},{2,3,4,5,6}};
         for(int weapon=1;weapon<=4;weapon++){
             for(int level=0;level<=4;level++){
                 float kit=level*.6f;
                 int panel=GunBalance.Panel(weapon,level,kit);
                 float adjustment=GunBalance.Adjustment(weapon,kit,1f);
                 int raw=(int)Math.Round(GunBalance.Base(weapon,level)*(1f+adjustment+kit));
+                if(weapon==2)raw=GunBalance.Pellet(raw);
                 if(raw!=panel || panel!=expected[weapon-1,level])
                     throw new Exception(`$"weapon {weapon}, level {level}: {raw} vs {panel}");
                 if(Math.Abs(GunBalance.Adjustment(weapon,kit,1.2f)-adjustment-.2f)>.00001f)
@@ -22,7 +23,25 @@ public static class BalanceTests {
             }
         }
         if(RosaryMagazine.Capacity*expected[3,4]!=240)throw new Exception("magazine");
-        var volley=new VolleyCredit();
+        var volley=new VolleyCredit(1f,0f,12);
+        if(GunBalance.SilkSixths(4,1)*3!=6 || GunBalance.SilkSixths(4,2)!=0)throw new Exception("rosary silk");
+        var arsenal=new ArsenalCycle();
+        for(int i=1;i<=9;i++){
+            var v=new VolleyCredit(1f,0f,12);
+            for(int j=0;j<5;j++)
+                if(arsenal.Hit(v,false)!=(j==0 && i%3==0))throw new Exception("normal volley");
+        }
+        arsenal.Hit(new VolleyCredit(1f,0f,12),false);
+        for(int i=0;i<20;i++){
+            var v=new VolleyCredit(1f,0f,12);
+            if(!arsenal.Hit(v,true)||arsenal.Hit(v,true))throw new Exception("overdrive volley");
+        }
+        if(arsenal.Progress!=1)throw new Exception("lost progress");
+        arsenal.Clear();
+        if(arsenal.Progress!=0)throw new Exception("room reset");
+        var cycle=new FireCycle();
+        cycle.Fired(1,2);
+        if(cycle.Due(1.749f)||!cycle.Due(1.75f))throw new Exception("cadence");
         int silk=0;
         for(int i=0;i<5;i++)silk+=volley.Limit(GunBalance.SilkSixths(2,1));
         if(silk!=6)throw new Exception("volley credit");
@@ -34,7 +53,7 @@ try{
     Set-Content -LiteralPath $temp -Value $test -Encoding utf8
     Add-Type -Path @("$src\GunBalance.cs","$src\Ballistics.cs",$temp)
     [BalanceTests]::Run()
-    'PASS 20 damage values, additive fire, 25 charge values, magazine and volley credit'
+    'PASS 20 damage values, additive fire, 25 charge values, magazine, volley credit, rosary silk, fixed cadence, arsenal normal and boosted volleys'
 }finally{
     Remove-Item -LiteralPath $temp -ErrorAction SilentlyContinue
 }

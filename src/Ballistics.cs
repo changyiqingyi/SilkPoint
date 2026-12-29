@@ -51,7 +51,7 @@ internal sealed class FireCycle
 {
     float ready;
     public bool Due(float now)=>now>=ready;
-    public void Fired(float now,int weapon)=>ready=now+(weapon==2?.85f:weapon==3?.40f:.30f);
+    public void Fired(float now,int weapon)=>ready=now+(weapon==2?.75f:weapon==3?.40f:.30f);
     public const int Pellets=5;
     public static float Spread(int pellet,float x,float y,int wall){
         // Centre first. Bias a vertical fan away from a wall to keep the outer shots clear.

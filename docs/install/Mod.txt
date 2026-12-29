@@ -1,4 +1,4 @@
-SilkPoint v1.0.0 · 纯本体版 Mod
+SilkPoint v1.1.0 · 纯本体版 Mod
 适用于已安装 BepInEx 5 的 Windows 64 位 Steam 版《空洞骑士：丝之歌》。包内不含加载器或其他插件。
 没有安装 BepInEx 的玩家请选择 Full 版。两种安装包只选一个。
 
